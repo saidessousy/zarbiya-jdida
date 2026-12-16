@@ -1,0 +1,68 @@
+ربط طلبات منزلي بجدول Google
+
+1. حلّ الجدول بحساب عندو صلاحية التعديل:
+https://docs.google.com/spreadsheets/d/1XsbbcugGgxfMP7cHg6bAqBaV5RI3KtA0ugVkFmR9DZg/edit
+من «الإضافات» (Extensions) اختار Apps Script. إلا كان عندك كود آخر، دير مشروع مستقل باش ما تمسحوش وما يتكرّرش doPost.
+2. نسخ غير الكود اللي لتحت ابتداءً من const حتى لآخر سطر. سجّل، واختار الدالة setup وضغط على «تشغيل» ووافق على الصلاحيات. غادي يبان ليك رمز خاص فسجل التنفيذ. احتافظ بيه وما تشاركوش.
+3. اختار «نشر» ← «عملية نشر جديدة» ← «تطبيق ويب». التنفيذ بحسابك، والوصول «أي شخص» (Anyone). نشر ونسخ الرابط اللي كيسالي بـ /exec. هاد الإعداد كيخص التطبيق، ماشي صلاحية قراءة الجدول. ما تخليش ملف الطلبات مفتوح للعموم.
+4. فإعدادات متغيّرات البيئة ديال الموقع، حط الرابط فـ GOOGLE_SHEET_WEBHOOK_URL والرمز ديال الخطوة 2 فـ GOOGLE_SHEET_WEBHOOK_SECRET. حفظ وعاود نشر الموقع. ما تحتاجش تشارك الرمز فالمحادثة.
+5. حل الصفحة وجرّب طلب بمعلومات تجريبية. شوف ورقة «الطلبات» فالجدول. الطلبات المعلّقة كيتعاود إرسالها مع الزيارات والطلبات الجديدة، ماشي بمؤقّت مستقل. إلا كانت شي محاولة فآخر دقيقة ونص، عاود فتح الصفحة من بعد. خَلّي العمود التاسع ديال مرجع الطلب فبلاصتو باش ما يتكررش نفس الطلب.
+
+ــــــــــــ الكود للنسخ ــــــــــــ
+const FILE_ID = '1XsbbcugGgxfMP7cHg6bAqBaV5RI3KtA0ugVkFmR9DZg';
+function setup() {
+  const settings = PropertiesService.getScriptProperties();
+  const secret = settings.getProperty('SECRET') || Utilities.getUuid() + Utilities.getUuid();
+  settings.setProperty('SECRET', secret);
+  orderSheet();
+  console.log('GOOGLE_SHEET_WEBHOOK_SECRET = ' + secret);
+}
+function orderSheet() {
+  const file = SpreadsheetApp.openById(FILE_ID);
+  const sheet = file.getSheetByName('الطلبات') || file.insertSheet('الطلبات');
+  if (sheet.getLastRow() === 0) {
+    sheet.setRightToLeft(true);
+    sheet.appendRow(['التاريخ بتوقيت المغرب','الاسم','الهاتف','المدينة','العنوان','اللون والموديل','الكمية','المجموع بالدرهم','مرجع الطلب']);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+function reply(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+}
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  try {
+    const data = JSON.parse(e.postData.contents);
+    const secret = PropertiesService.getScriptProperties().getProperty('SECRET');
+    if (!secret || data.secret !== secret || !Array.isArray(data.rows) || data.rows.length > 26) return reply({ok:false});
+    lock.waitLock(12000);
+    const sheet = orderSheet();
+    const end = sheet.getLastRow();
+    const keys = end > 1 ? sheet.getRange(2,9,end-1,1) : null;
+    const seen = new Set();
+    const fresh = [];
+    data.rows.forEach(function(row) {
+      if (!Array.isArray(row) || row.length !== 9 || !/^[a-f0-9-]{36}$/i.test(row[8])) throw Error('مرجع غير صحيح');
+      if (seen.has(row[8]) || (keys && keys.createTextFinder(row[8]).matchEntireCell(true).findNext())) return;
+      seen.add(row[8]);
+      row[0] = Utilities.formatDate(new Date(row[0]),'Africa/Casablanca','yyyy-MM-dd HH:mm:ss');
+      for (let i=1; i<=5; i++) {
+        row[i] = String(row[i]);
+        if (/^\s*[=+@-]/.test(row[i])) row[i] = "'" + row[i];
+      }
+      fresh.push(row);
+    });
+    if (fresh.length) {
+      if (end+fresh.length > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(),fresh.length);
+      sheet.getRange(end+1,1,fresh.length,6).setNumberFormat('@');
+      sheet.getRange(end+1,1,fresh.length,9).setValues(fresh);
+      SpreadsheetApp.flush();
+    }
+    return reply({ok:true,count:data.rows.length});
+  } catch (error) {
+    return reply({ok:false});
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
